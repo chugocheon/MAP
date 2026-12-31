@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>전주 학교 위치 지도</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", sans-serif; display: flex; height: 100vh; color: #1f2937; overflow: hidden; }
+    .sidebar { width: 340px; background: #fff; border-right: 1px solid #e5e7eb; display: flex; flex-direction: column; z-index: 1000; }
+    .header { padding: 16px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; }
+    .header h1 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+    .status { font-size: 12px; color: #6b7280; }
+    .controls { padding: 12px 16px; border-bottom: 1px solid #e5e7eb; display: flex; flex-direction: column; gap: 8px; }
+    .search-input { width: 100%; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
+    .filter-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .filter-btn { padding: 5px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 16px; font-size: 12px; cursor: pointer; }
+    .filter-btn.active { background: #1f2937; color: #fff; border-color: #1f2937; }
+    .school-list { flex: 1; overflow-y: auto; padding: 8px; }
+    .school-item { padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
+    .school-item:hover { background: #f3f4f6; }
+    .school-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; color: #fff; font-weight: 600; }
+    .school-addr { font-size: 12px; color: #6b7280; margin-top: 3px; }
+    #map { flex: 1; height: 100%; }
+    .popup-links { margin-top: 8px; display: flex; gap: 6px; }
+    .popup-links a { font-size: 12px; padding: 4px 8px; border-radius: 4px; text-decoration: none; color: #fff; }
+    .btn-naver { background: #03c75a; }
+    .btn-kakao { background: #fee500; color: #191919 !important; }
+    @media (max-width: 768px) {
+      body { flex-direction: column-reverse; }
+      .sidebar { width: 100%; height: 42vh; border-right: none; border-top: 1px solid #e5e7eb; }
+      #map { height: 58vh; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="header">
+      <h1>학교 위치 지도</h1>
+      <div class="status" id="statusText">데이터 불러오는 중...</div>
+    </div>
+    <div class="controls">
+      <input type="text" id="searchInput" class="search-input" placeholder="학교명 또는 주소 검색..." />
+      <div class="filter-row" id="filterRow">
+        <button class="filter-btn active" data-team="ALL">전체</button>
+        <button class="filter-btn" data-team="1팀">1팀</button>
+        <button class="filter-btn" data-team="2팀">2팀</button>
+        <button class="filter-btn" data-team="3팀">3팀</button>
+      </div>
+    </div>
+    <div class="school-list" id="schoolList"></div>
+  </aside>
+  <main id="map"></main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const SHEET_CSV_URL =
+      "https://docs.google.com/spreadsheets/d/e/2PACX-1vTgMmSJn9aH5WBHNOaDvEn0xJLxMHq34-u9BWQ54oxaMAJAK6KlA4B7aDhsVdQlVhusmF0jKS-_E3dS/pub?gid=0&single=true&output=csv";
+
+    const TEAM_COLORS = { "1팀": "#2563eb", "2팀": "#16a34a", "3팀": "#ea580c", "DEFAULT": "#6b7280" };
+
+    const map = L.map("map").setView([35.8242, 127.1480], 12);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap contributors &copy; CARTO",
+      subdomains: "abcd",
+      maxZoom: 19
+    }).addTo(map);
+
+    let allSchools = [];
+    let currentTeam = "ALL";
+    const markerLayer = L.layerGroup().addTo(map);
+
+    function parseCSVLine(line) {
+      const result = [];
+      let cur = "", inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+          else inQuotes = !inQuotes;
+        } else if (ch === "," && !inQuotes) {
+          result.push(cur.trim());
+          cur = "";
+        } else {
+          cur += ch;
+        }
+      }
+      result.push(cur.trim());
+      return result;
+    }
+
+    function parseCSV(text) {
+      const lines = text.trim().split(/\r?\n/).slice(1);
+      return lines.map(line => {
+        const cols = parseCSVLine(line);
+        return {
+          label: cols[1] || "",
+          level: cols[2] || "",
+          name: cols[3] || "",
+          addr: cols[4] || "",
+          lat: parseFloat(cols[5]),
+          lng: parseFloat(cols[6]),
+          team: cols[8] || ""
+        };
+      }).filter(s => s.name && !isNaN(s.lat) && !isNaN(s.lng));
+    }
+
+    function render() {
+      const keyword = document.getElementById("searchInput").value.trim().toLowerCase();
+      const listEl = document.getElementById("schoolList");
+      listEl.innerHTML = "";
+      markerLayer.clearLayers();
+
+      const filtered = allSchools.filter(s => {
+        const matchTeam = currentTeam === "ALL" || s.team.includes(currentTeam);
+        const matchText = !keyword || s.name.toLowerCase().includes(keyword) || s.addr.toLowerCase().includes(keyword) || s.team.toLowerCase().includes(keyword);
+        return matchTeam && matchText;
+      });
+
+      document.getElementById("statusText").textContent = `표시 중: ${filtered.length}개 학교 (전체 ${allSchools.length}개)`;
+
+      filtered.forEach(s => {
+        const color = TEAM_COLORS[s.team] || TEAM_COLORS.DEFAULT;
+        const marker = L.circleMarker([s.lat, s.lng], {
+          radius: 8, fillColor: color, color: "#fff", weight: 2, opacity
